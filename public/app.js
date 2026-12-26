@@ -2,7 +2,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const deent = (s) => String(s == null ? '' : s).replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 const esc = (s) => deent(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const T = (s) => esc(s).replace(/([A-Za-z][A-Za-z0-9._+\-/#&'’]*(?:[ \u00A0][A-Za-z][A-Za-z0-9._+\-/#&'’]*)*)/g, '<span class="ltr">$1</span>');
+const T = (s) => esc(s).replace(/(?<![&\w])([A-Za-z][A-Za-z0-9._+\-/#’]*(?:[ \u00A0][A-Za-z][A-Za-z0-9._+\-/#’]*)*)/g, '<span class="ltr">$1</span>');
 const nf = (n) => new Intl.NumberFormat('ar-EG').format(n);
 const COLORS = ['#22d3ee', '#6366f1', '#ec4899', '#f59e0b', '#22c55e', '#a855f7', '#38bdf8', '#fb7185'];
 const colorFor = (name) => COLORS[Math.abs([...(name || 'x')].reduce((a, c) => a + c.charCodeAt(0), 0)) % COLORS.length];
