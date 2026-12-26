@@ -123,3 +123,6 @@ label.lbl{display:block;font-size:12.5px;color:var(--muted);margin-bottom:7px;fo
 
 main{padding-bottom:calc(132px + env(safe-area-inset-bottom))}
 .vfab .vlabel{inset-inline-end:0;bottom:74px}
+
+.view{padding-bottom:104px}
+.vfab .vlabel{inset-inline-end:auto;left:0;bottom:76px;transform:none}
