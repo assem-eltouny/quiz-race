@@ -145,7 +145,8 @@ const MCQ_PROMPT = (count) => `أنت مصمم أسئلة للمراجعة ال�
 قواعد:
 - ركّز على **التعريفات والمصطلحات والمواضيع الأساسية** في المحاضرة (ماذا يعني المصطلح، ما الفرق بين مفهومين، ما وظيفة كل عنصر، ما التصنيف الصحيح). لا تسأل أسئلة عامة أو تافهة.
 - كل سؤال له 4 خيارات، واحدة صحيحة فقط، والثلاثة الأخرى مشتتات منطقية قريبة من الصواب (ليست سخيفة).
-- وزّع الأسئلة على كل أجزاء المحاضرة، بلا تكرار لنفس المعلومة.
+- غطِّ المحاضرة من أول صفحة لآخر صفحة: لازم يكون فيه سؤال واحد على الأقل من كل قسم/موضوع رئيسي، ومفيش قسم كبير من غير تمثيل.
+- وزّع الأسئلة بالتساوي على الأقسام حسب حجمها، بلا تكرار لنفس المعلومة، وبلا تركيز على أول الصفحات فقط.
 - لا تختلق معلومات غير موجودة في الملف.
 - اكتب بالعربية الفصحى وأبقِ المصطلحات الإنجليزية كما هي.
 - مع كل سؤال: تفسير مختصر لسبب صحة الإجابة، ورقم الصفحة إن أمكن، والموضوع الذي ينتمي إليه.
@@ -228,9 +229,10 @@ function publicState(room, pid) {
 }
 
 function broadcast(room) {
+  room.updatedAt = Date.now();
+  scheduleSave();
   const set = streams.get(room.code);
   if (!set) return;
-  room.updatedAt = Date.now();
   for (const client of set) {
     try { client.res.write('data: ' + JSON.stringify(publicState(room, client.pid)) + '\n\n'); } catch (e) {}
   }
@@ -273,6 +275,42 @@ function advance(room) {
   startQuestion(room);
 }
 function findRoom(code) { return rooms.get(String(code || '').toUpperCase()); }
+
+/* ---------------- room snapshot (best effort) ---------------- */
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), '.data');
+const SNAP_FILE = path.join(DATA_DIR, 'rooms.json');
+let saveTimer = null;
+function scheduleSave() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => { saveTimer = null; saveRooms(); }, 1500);
+  if (saveTimer.unref) saveTimer.unref();
+}
+function saveRooms() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const out = [];
+    for (const room of rooms.values()) {
+      out.push({
+        code: room.code, bank: room.bank, hostId: room.hostId, createdAt: room.createdAt, updatedAt: room.updatedAt,
+        status: room.status === 'question' || room.status === 'reveal' ? 'lobby' : room.status, qIndex: 0,
+        players: room.players.map((p) => ({ id: p.id, name: p.name, score: 0, answers: {}, connected: false, joinedAt: p.joinedAt, lastPoints: 0 }))
+      });
+    }
+    fs.writeFileSync(SNAP_FILE, JSON.stringify(out));
+  } catch (e) {}
+}
+function loadRooms() {
+  try {
+    const arr = JSON.parse(fs.readFileSync(SNAP_FILE, 'utf8'));
+    const now = Date.now();
+    for (const r of arr) {
+      if (!r || !r.code || !r.bank || !Array.isArray(r.bank.questions)) continue;
+      if (now - (r.updatedAt || 0) > 3 * 60 * 60 * 1000) continue;
+      rooms.set(r.code, { ...r, players: (r.players || []).map((p) => ({ ...p, score: 0, answers: {}, connected: false, lastPoints: 0 })), timer: null, updatedAt: now });
+    }
+    if (rooms.size) console.log('restored rooms: ' + rooms.size);
+  } catch (e) {}
+}
 
 /* ------------------------------ http ------------------------------ */
 const server = http.createServer(async (req, res) => {
@@ -320,7 +358,7 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { code: room.code, playerId: player.id, title: room.bank.title });
     }
 
-    const m = p.match(/^\/api\/rooms\/([A-Za-z0-9]{3,8})(?:\/(join|state|stream|start|answer|rematch))?$/);
+    const m = p.match(/^\/api\/rooms\/([A-Za-z0-9]{3,8})(?:\/(join|state|stream|start|answer|rematch|signal))?$/);
     if (m) {
       const room = findRoom(m[1]);
       const action = m[2] || '';
@@ -397,6 +435,17 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { ok: true });
       }
 
+      if (action === 'signal' && req.method === 'POST') {
+        const raw = await readBody(req, 256 * 1024);
+        const body = JSON.parse(raw.toString('utf8') || '{}');
+        const set = streams.get(room.code);
+        if (set) {
+          const payload = 'event: sig\ndata: ' + JSON.stringify({ from: body.pid, kind: String(body.kind || ''), data: body.data || null }) + '\n\n';
+          for (const c of set) { if (c.pid !== body.pid) { try { c.res.write(payload); } catch (e) {} } }
+        }
+        return sendJSON(res, 200, { ok: true });
+      }
+
       if (action === 'rematch' && req.method === 'POST') {
         const raw = await readBody(req, 64 * 1024);
         const body = JSON.parse(raw.toString('utf8') || '{}');
@@ -439,4 +488,5 @@ setInterval(() => {
   for (const [id, job] of jobs) if (now - job.updatedAt > 2 * 60 * 60 * 1000) jobs.delete(id);
 }, 10 * 60 * 1000).unref?.();
 
+loadRooms();
 server.listen(PORT, () => console.log('Quiz Race listening on ' + PORT));

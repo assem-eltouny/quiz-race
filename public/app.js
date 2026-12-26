@@ -8,7 +8,7 @@ const COLORS = ['#22d3ee', '#6366f1', '#ec4899', '#f59e0b', '#22c55e', '#a855f7'
 const colorFor = (name) => COLORS[Math.abs([...(name || 'x')].reduce((a, c) => a + c.charCodeAt(0), 0)) % COLORS.length];
 const initials = (name) => (name || '؟').trim().slice(0, 2);
 
-const app = { view: 'home', room: null, banks: [], file: null, tick: null, offset: 0, es: null };
+const app = { view: 'home', room: null, banks: [], files: [], generating: false, examName: '', sessionBankId: null, countMode: 'auto', countValue: null, tick: null, offset: 0, es: null };
 
 function toast(msg, ms = 2600) {
   const el = $('#toast');
@@ -66,7 +66,7 @@ VIEWS.home = () => {
     ${banks.length ? `<div class="stack">${banks.map((b, i) => `
       <button class="bank" data-act="create-room" data-i="${i}">
         <span class="bi">${nf(b.questions.length)}</span>
-        <span style="flex:1;min-width:0"><b>${T(b.title)}</b><span>${b.questions.length} سؤال · ${new Date(b.createdAt).toLocaleDateString('ar-EG')}</span></span>
+        <span style="flex:1;min-width:0"><b>${T(b.title)}</b><span>${b.questions.length} سؤال${b.sources && b.sources.length > 1 ? ' · ' + b.sources.length + ' ملفات' : ''} · ${new Date(b.createdAt).toLocaleDateString('ar-EG')}</span></span>
         <span class="pill">ابدأ غرفة</span>
       </button>`).join('')}</div>` : `<p class="small muted">لسه مفيش بنوك. ارفع محاضرة PDF وأولّد لك أسئلة منها.</p>`}
   </div>
@@ -92,65 +92,272 @@ VIEWS.home_after = () => {
   }
 };
 
+/* ---------- upload: one or many PDFs -> one exam ---------- */
+const MAX_FILES = 6;
+const MAX_CONCURRENT = 2;
+
+function fileStatusText(f) {
+  if (f.status === 'done') return 'تم · ' + nf((f.questions || []).length) + ' سؤال';
+  if (f.status === 'error') return 'فشل';
+  if (f.status === 'running') return (f.message || 'جارٍ التحليل…');
+  if (f.status === 'queued') return 'في الانتظار…';
+  return (f.size / 1048576).toFixed(2) + ' ميجابايت';
+}
+
 VIEWS.upload = () => `
   <div class="card">
-    <h3 style="font-size:16px;margin-bottom:6px">ارفع محاضرة PDF</h3>
-    <p class="small muted" style="margin-bottom:14px">هنولّد أسئلة اختيار من متعدد على التعريفات والمصطلحات والمواضيع الأساسية في المحاضرة.</p>
+    <h3 style="font-size:16px;margin-bottom:6px">ارفع محاضراتك</h3>
+    <p class="small muted" style="margin-bottom:14px">تقدر تختار أكتر من ملف PDF مرة واحدة، وهنجمع أسئلتهم في اختبار واحد باسم تختاره أنت.</p>
     <div class="drop" id="drop">
       <div class="ic">📄</div>
-      <b style="font-size:14px">اسحب الملف هنا أو اضغط</b>
-      <p class="tiny muted" style="margin-top:4px">PDF حتى 40 ميجابايت</p>
-      <input type="file" id="file" accept="application/pdf,.pdf" hidden>
+      <b style="font-size:14px">اسحب الملفات هنا أو اضغط</b>
+      <p class="tiny muted" style="margin-top:4px">PDF · حتى ٦ ملفات · ٤٠ ميجابايت للملف</p>
+      <input type="file" id="files" accept="application/pdf,.pdf" multiple hidden>
     </div>
     <div id="picked" style="margin-top:12px"></div>
-    <div id="prog" style="margin-top:14px"></div>
   </div>
+  <div id="namecard"></div>
+  <div id="prog"></div>
   <button class="btn ghost" data-act="home">رجوع</button>`;
 
+function defaultExamName() {
+  if (app.files.length === 1) return app.files[0].name.replace(/\.pdf$/i, '');
+  return 'اختبار ' + app.files.length + ' محاضرات';
+}
+
+async function pdfPages(file) {
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let s = '';
+    const chunk = 65536;
+    for (let i = 0; i < buf.length; i += chunk) s += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
+    const m = s.match(/\/Type\s*\/Page[^s]/g);
+    if (m && m.length) return m.length;
+    const c = s.match(/\/Count\s+(\d+)/);
+    return c ? Number(c[1]) : 1;
+  } catch (e) { return 1; }
+}
+
+function clampNum(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function computeTargets() {
+  const files = app.files;
+  if (!files.length) return [];
+  const pages = files.map((f) => Math.max(1, f.pages || 1));
+  const totalPages = pages.reduce((a, b) => a + b, 0);
+  if (app.countMode === 'per') {
+    const n = clampNum(Number(app.countValue) || 12, 4, 30);
+    return files.map(() => n);
+  }
+  if (app.countMode === 'total') {
+    const T = clampNum(Number(app.countValue) || files.length * 12, files.length * 4, 120);
+    return pages.map((pg) => clampNum(Math.round((T * pg) / totalPages), 4, 30));
+  }
+  return pages.map((pg) => clampNum(Math.round(pg / 2), 8, 15));
+}
+
+function estimateLine() {
+  const t = computeTargets();
+  const total = t.reduce((a, b) => a + b, 0);
+  const pages = app.files.reduce((a, f) => a + Math.max(1, f.pages || 1), 0);
+  const per = t.length ? Math.round(total / t.length) : 0;
+  return `التقدير: ${nf(app.files.length)} ملف · ${nf(pages)} صفحة ≈ ${nf(total)} سؤال (${nf(per)} لكل ملف)`;
+}
+
+function renderPicked() {
+  const box = $('#picked');
+  if (!box) return;
+  if (!app.files.length) { box.innerHTML = ''; renderNameCard(); return; }
+  box.innerHTML = `<div class="stack">${app.files.map((f, i) => `
+    <div class="player">
+      <span class="avatar" style="background:#22d3ee">PDF</span>
+      <span style="flex:1;min-width:0">
+        <b class="small" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${T(f.name)}</b>
+        <span class="tiny" style="color:${f.status === 'done' ? 'var(--ok)' : f.status === 'error' ? 'var(--bad)' : 'var(--muted)'}">${T(fileStatusText(f))}</span>
+      </span>
+      ${f.status === 'running' || f.status === 'queued' ? `<span class="pill">${f.status === 'queued' ? '…' : (f.progress || 0) + '%'}</span>` : ''}
+      ${f.status === 'error' ? `<button class="btn sm" data-act="retry-file" data-i="${i}">إعادة المحاولة</button>` : ''}
+      ${app.generating ? '' : `<button class="btn sm ghost" data-act="remove-file" data-i="${i}">حذف</button>`}
+    </div>`).join('')}</div>`;
+  renderNameCard();
+}
+
+function renderNameCard() {
+  const box = $('#namecard');
+  if (!box) return;
+  if (!app.files.length || app.generating) { box.innerHTML = ''; return; }
+  const mode = app.countMode || 'auto';
+  const defVal = mode === 'per' ? 12 : Math.max(12, app.files.length * 12);
+  box.innerHTML = `<div class="card">
+    <label class="lbl">اسم الاختبار</label>
+    <input class="field" id="exam-name" maxlength="60" value="${esc(app.examName || defaultExamName())}" placeholder="مثال: اختبار د. أحمد — ٤ محاضرات">
+    <label class="lbl" style="margin-top:14px">عدد الأسئلة</label>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn sm ${mode === 'auto' ? 'primary' : ''}" data-act="count-mode" data-mode="auto">تلقائي حسب المحتوى</button>
+      <button class="btn sm ${mode === 'per' ? 'primary' : ''}" data-act="count-mode" data-mode="per">لكل ملف</button>
+      <button class="btn sm ${mode === 'total' ? 'primary' : ''}" data-act="count-mode" data-mode="total">الإجمالي</button>
+    </div>
+    ${mode === 'auto' ? '' : `<input class="field" id="qcount" type="number" inputmode="numeric" min="4" max="120" style="margin-top:10px" value="${esc(String(app.countValue || defVal))}" placeholder="${mode === 'per' ? 'عدد الأسئلة لكل ملف' : 'عدد الأسئلة الإجمالي'}">`}
+    <p class="tiny muted" style="margin-top:8px">${T(estimateLine())}</p>
+    <p class="tiny muted" style="margin-top:4px">الأسئلة بتتوزع على كل مواضيع كل ملف، والملف الأكبر بياخد نصيب أكبر.</p>
+    <button class="btn primary" data-act="analyze-all" style="margin-top:14px">ولّد الاختبار ⚡</button>
+  </div>`;
+  const inp = $('#exam-name');
+  if (inp) inp.addEventListener('input', () => { app.examName = inp.value; });
+  const qc = $('#qcount');
+  if (qc) qc.addEventListener('input', () => { app.countValue = Number(qc.value) || null; const p = box.querySelector('p.tiny.muted'); if (p) p.textContent = estimateLine(); });
+}
+
 VIEWS.upload_after = () => {
-  const drop = $('#drop'), input = $('#file');
+  const drop = $('#drop'), input = $('#files');
   if (!drop) return;
-  const pick = (f) => {
-    if (!f) return;
-    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { toast('الملف لازم PDF'); return; }
-    if (f.size > 40 * 1024 * 1024) { toast('الملف أكبر من 40 ميجابايت'); return; }
-    app.file = f;
-    $('#picked').innerHTML = `<div class="player"><span class="avatar" style="background:#22d3ee">PDF</span><span style="flex:1;min-width:0"><b class="small" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${T(f.name)}</b><span class="tiny muted">${(f.size / 1048576).toFixed(2)} ميجابايت</span></span><button class="btn sm primary" data-act="analyze">ولّد الأسئلة</button></div>`;
+  renderPicked();
+  renderProgress();
+  const addFiles = (list) => {
+    for (const f of Array.from(list || [])) {
+      if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { toast('الملف لازم يكون PDF: ' + f.name); continue; }
+      if (f.size > 40 * 1024 * 1024) { toast('الملف أكبر من ٤٠ ميجابايت: ' + f.name); continue; }
+      if (app.files.some((x) => x.name === f.name && x.size === f.size)) continue;
+      if (app.files.length >= MAX_FILES) { toast('الحد الأقصى ٦ ملفات في المرة'); break; }
+      const entry = { file: f, name: f.name, size: f.size, status: 'ready', progress: 0, message: '', questions: null, error: '', pages: 1 };
+      app.files.push(entry);
+      pdfPages(f).then((pg) => { entry.pages = pg; renderPicked(); });
+    }
+    renderPicked();
   };
   drop.addEventListener('click', (e) => { if (e.target.tagName !== 'BUTTON') input.click(); });
-  input.addEventListener('change', () => pick(input.files[0]));
+  input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
   ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('drag'); }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('drag'); }));
-  drop.addEventListener('drop', (e) => pick(e.dataTransfer.files[0]));
+  drop.addEventListener('drop', (e) => addFiles(e.dataTransfer.files));
 };
 
-async function startAnalysis() {
-  const f = app.file;
-  if (!f) return;
-  const prog = $('#prog');
-  prog.innerHTML = `<div class="card"><div class="row between" style="margin-bottom:8px"><b class="small">جارٍ التحليل…</b><span class="tiny muted" id="pct">0%</span></div><div class="timerbar"><i id="bar" style="width:3%"></i></div><p class="tiny muted" id="msg" style="margin-top:10px">تجهيز الملف…</p></div>`;
+function mergeEven(lists, max) {
+  const arrs = lists.map((l) => (l || []).slice());
+  const out = [];
+  let guard = 0;
+  while (out.length < max && guard++ < 600) {
+    let added = false;
+    for (const a of arrs) {
+      if (!a.length) continue;
+      out.push(a.shift()); added = true;
+      if (out.length >= max) break;
+    }
+    if (!added) break;
+  }
+  return out;
+}
+
+function combineExam() {
+  const ok = app.files.filter((f) => f.questions && f.questions.length);
+  if (!ok.length) return null;
+  const lists = ok.map((f) => (f.questions || []).slice(0, f.target || (f.questions || []).length));
+  const max = Math.min(120, lists.reduce((a, l) => a + l.length, 0));
+  const questions = mergeEven(lists, max);
+  const title = (app.examName || '').trim() || defaultExamName();
+  return {
+    id: app.sessionBankId || ('b' + Date.now()),
+    title,
+    questions,
+    sources: ok.map((f) => f.name),
+    createdAt: Date.now()
+  };
+}
+
+function saveExam() {
+  const bank = combineExam();
+  if (!bank) return null;
+  if (!app.sessionBankId) app.sessionBankId = bank.id;
+  app.banks = loadBanks();
+  const idx = app.banks.findIndex((b) => b.id === bank.id);
+  if (idx >= 0) app.banks[idx] = bank; else app.banks.push(bank);
+  saveBanks(app.banks);
+  app.banks = loadBanks();
+  return bank;
+}
+
+async function analyzeOne(entry) {
+  const f = entry.file;
+  entry.status = 'running'; entry.progress = 2; entry.message = 'تجهيز الملف…'; entry.error = '';
+  const perFile = Math.min(25, Math.max(4, entry.target || 12));
+  renderProgress();
   try {
     const b64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = rej; fr.readAsDataURL(f); });
-    const { jobId } = await api('/api/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: f.name, dataBase64: b64, count: 14 }) });
+    const { jobId } = await api('/api/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: f.name, dataBase64: b64, count: perFile }) });
+    entry.jobId = jobId;
     for (;;) {
       const j = await api('/api/job?id=' + encodeURIComponent(jobId));
-      const bar = $('#bar'), pct = $('#pct'), msg = $('#msg');
-      if (bar) bar.style.width = Math.max(3, j.progress || 0) + '%';
-      if (pct) pct.textContent = (j.progress || 0) + '%';
-      if (msg) msg.textContent = j.message || '';
+      entry.progress = j.progress || 0; entry.message = j.message || '';
+      renderProgress();
       if (j.status === 'error') throw new Error(j.message || 'فشل التحليل');
       if (j.status === 'done') {
-        const bank = { id: 'b' + Date.now(), title: j.result.title, questions: j.result.questions, createdAt: Date.now() };
-        app.banks = loadBanks(); app.banks.push(bank); saveBanks(app.banks); app.banks = loadBanks();
-        toast(`جاهز: ${j.result.questions.length} سؤالًا`);
-        go('home');
-        return;
+        entry.questions = (j.result && j.result.questions) || [];
+        entry.title = j.result && j.result.title;
+        entry.status = 'done'; entry.progress = 100; entry.message = 'تم';
+        renderProgress();
+        return true;
       }
       await new Promise((r) => setTimeout(r, 1500));
     }
   } catch (e) {
-    prog.innerHTML = `<div class="reveal bad"><h4>❌ تعذر التحليل</h4><p class="small">${T(e.message)}</p></div><button class="btn" style="margin-top:12px" data-act="go-upload">جرّب ملفًا آخر</button>`;
+    entry.status = 'error'; entry.error = e.message; entry.message = e.message;
+    renderProgress();
+    return false;
   }
+}
+
+function renderProgress() {
+  const box = $('#prog');
+  if (!box) return;
+  const total = app.files.length;
+  const done = app.files.filter((f) => f.status === 'done').length;
+  const failed = app.files.filter((f) => f.status === 'error').length;
+  const started = app.generating || done || failed;
+  if (!started) { box.innerHTML = ''; return; }
+  const bank = done ? combineExam() : null;
+  box.innerHTML = `<div class="card">
+    <div class="row between" style="margin-bottom:10px">
+      <b class="small">${app.generating ? 'جارٍ توليد الاختبار…' : 'النتيجة'}</b>
+      <span class="pill">${nf(done)} من ${nf(total)} خلصوا${failed ? ' · ' + nf(failed) + ' فشل' : ''}</span>
+    </div>
+    <div class="stack">${app.files.map((f, i) => `
+      <div>
+        <div class="row between" style="gap:8px">
+          <span class="tiny" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${T(f.name)}</span>
+          <span class="tiny" style="color:${f.status === 'done' ? 'var(--ok)' : f.status === 'error' ? 'var(--bad)' : 'var(--muted)'}">${f.status === 'done' ? 'تم · ' + nf((f.questions || []).length) + ' سؤال' : f.status === 'error' ? 'فشل' : (f.status === 'running' ? (f.progress || 0) + '%' : '…')}</span>
+        </div>
+        <div class="timerbar" style="margin-top:4px"><i style="width:${f.status === 'done' ? 100 : Math.max(2, f.progress || 0)}%;${f.status === 'error' ? 'background:var(--bad)' : ''}"></i></div>
+        ${f.status === 'error' ? `<div class="row between" style="margin-top:6px;gap:8px"><span class="tiny" style="color:var(--bad);flex:1;min-width:0">${T(f.message || 'فشل')}</span><button class="btn sm" data-act="retry-file" data-i="${i}">إعادة المحاولة</button></div>` : ''}
+      </div>`).join('')}</div>
+    ${!app.generating && done ? `<div class="stack" style="margin-top:14px">
+      <p class="tiny muted">${T((app.examName || defaultExamName()))} · ${nf(bank ? bank.questions.length : 0)} سؤال من ${nf(done)} ملف</p>
+      <button class="btn primary" data-act="start-exam">ابدأ غرفة بالاختبار ⚡</button>
+      <button class="btn ghost" data-act="home">الرئيسية</button>
+    </div>` : ''}
+  </div>`;
+}
+
+async function runAll(indices) {
+  const queue = indices.slice();
+  const targets = computeTargets();
+  app.files.forEach((f, i) => { f.target = targets[i] || 12; });
+  app.generating = true;
+  app.files.forEach((f) => { if (queue.includes(app.files.indexOf(f))) f.status = 'queued'; });
+  renderPicked(); renderProgress();
+  const worker = async () => {
+    while (queue.length) {
+      const i = queue.shift();
+      await analyzeOne(app.files[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT, queue.length) }, worker));
+  app.generating = false;
+  const done = app.files.filter((f) => f.status === 'done').length;
+  if (done) {
+    const bank = saveExam();
+    if (bank) toast(`الاختبار جاهز: ${nf(bank.questions.length)} سؤال من ${nf(done)} ملف`);
+  }
+  renderPicked(); renderProgress();
 }
 
 /* ---------- lobby ---------- */
@@ -231,6 +438,7 @@ VIEWS.game = () => {
           <span class="k">${['أ', 'ب', 'ج', 'د'][i]}</span><span>${T(o)}</span></button>`;
       }).join('')}
     </div>
+    ${voiceBar(others[0])}
     ${(!revealed && me.answered) ? `<p class="waiting"><span class="wait-dot"></span> استلمنا إجابتك — ${others[0] ? (others[0].answered ? 'زميلك جاوب كمان، بنكشف الإجابة…' : 'مستنيين زميلك…') : 'مستنيين زميلك…'}</p>` : ''}
     ${(!revealed && !me.answered) ? `<p class="tiny muted" style="margin-top:6px">جاوب بسرعة — الأسرع بياخد نقاط أكتر.</p>` : ''}
     ${revealed ? `
@@ -301,6 +509,7 @@ function openStream() {
   if (app.es) { app.es.close(); app.es = null; }
   const es = new EventSource(`/api/rooms/${s.code}/stream?pid=${encodeURIComponent(s.pid)}`);
   app.es = es;
+  es.addEventListener('sig', (ev) => { try { voiceSignal(JSON.parse(ev.data)); } catch (e) {} });
   es.onmessage = (ev) => {
     try {
       const st = JSON.parse(ev.data);
@@ -314,10 +523,166 @@ function openStream() {
   };
 }
 
+/* ---------- voice chat (WebRTC, server = signaling) ---------- */
+const voice = { pc: null, local: null, remote: null, on: false, muted: true, peerState: '', pending: [], analyser: null, meter: 0, ctx: null };
+
+function voiceBar(other) {
+  const name = (other && other.name) || 'زميلك';
+  const live = voice.on && !voice.muted;
+  const state = !voice.on ? 'اضغط لتشغيل المايك' : (voice.peerState === 'connected' ? (voice.muted ? 'متصل · مقفول' : 'متصل · شغال') : 'بنوصّل الصوت…');
+  return `<div class="voicebar ${live ? 'live' : ''}" id="voicebar">
+    <button class="btn sm ${live ? 'primary' : ''}" data-act="mic" id="micbtn">${live ? '🎙 المايك شغال' : '🎙 المايك مقفول'}</button>
+    <span class="tiny muted" id="vstate">${T(state)}</span>
+    <span class="pill" id="vspeak" hidden>🔊 ${T(name)} بتتكلم</span>
+  </div>`;
+}
+
+function refreshVoiceUI() {
+  const btn = $('#micbtn'), st = $('#vstate'), bar = $('#voicebar');
+  const live = voice.on && !voice.muted;
+  if (btn) { btn.textContent = live ? '🎙 المايك شغال' : '🎙 المايك مقفول'; btn.classList.toggle('primary', live); }
+  if (st) st.textContent = !voice.on ? 'اضغط لتشغيل المايك' : (voice.peerState === 'connected' ? (voice.muted ? 'متصل · مقفول' : 'متصل · شغال') : 'بنوصّل الصوت…');
+  if (bar) bar.classList.toggle('live', live);
+}
+
+function sendSig(kind, data) {
+  const s = getSession();
+  if (!s) return;
+  api(`/api/rooms/${s.code}/signal`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pid: s.pid, kind, data }) }).catch(() => {});
+}
+
+function buildPC() {
+  if (voice.pc) return voice.pc;
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] });
+  voice.pc = pc;
+  pc.onicecandidate = (e) => { if (e.candidate) sendSig('ice', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate); };
+  pc.ontrack = (e) => { voice.remote = e.streams[0] || new MediaStream([e.track]); attachRemote(voice.remote); };
+  pc.onnegotiationneeded = async () => {
+    try { await pc.setLocalDescription(await pc.createOffer()); sendSig('offer', pc.localDescription); } catch (e) {}
+  };
+  pc.onconnectionstatechange = () => { voice.peerState = pc.connectionState; refreshVoiceUI(); };
+  return pc;
+}
+
+function attachRemote(stream) {
+  const a = document.getElementById('remoteAudio');
+  if (a) { a.srcObject = stream; a.muted = false; a.play().catch(() => {}); }
+  startMeter(stream);
+}
+
+function startMeter(stream) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    voice.ctx = voice.ctx || new Ctx();
+    if (voice.ctx.state === 'suspended') voice.ctx.resume().catch(() => {});
+    const src = voice.ctx.createMediaStreamSource(stream);
+    voice.analyser = voice.ctx.createAnalyser();
+    voice.analyser.fftSize = 512;
+    src.connect(voice.analyser);
+    const buf = new Uint8Array(voice.analyser.frequencyBinCount);
+    clearInterval(voice.meter);
+    voice.meter = setInterval(() => {
+      if (!voice.analyser) return;
+      voice.analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+      const rms = Math.sqrt(sum / buf.length);
+      const el = document.getElementById('vspeak');
+      if (el) el.hidden = rms < 0.015;
+    }, 150);
+  } catch (e) {}
+}
+
+async function voiceSignal(m) {
+  if (!m || !m.kind) return;
+  const pc = buildPC();
+  try {
+    if (m.kind === 'offer') {
+      await pc.setRemoteDescription(m.data);
+      const ans = await pc.createAnswer();
+      await pc.setLocalDescription(ans);
+      sendSig('answer', pc.localDescription);
+    } else if (m.kind === 'answer') {
+      if (pc.signalingState === 'have-local-offer') await pc.setRemoteDescription(m.data);
+    } else if (m.kind === 'ice') {
+      if (pc.remoteDescription) await pc.addIceCandidate(m.data).catch(() => {});
+      else voice.pending.push(m.data);
+    }
+  } catch (e) {}
+  while (voice.pending.length && pc.remoteDescription) { const c = voice.pending.shift(); await pc.addIceCandidate(c).catch(() => {}); }
+  refreshVoiceUI();
+}
+
+async function micToggle() {
+  if (!voice.on) {
+    try {
+      voice.local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    } catch (e) {
+      toast('مش قادر أفتح المايك. لازم تسمح للمتصفح بالوصول للمايك.', 4200);
+      return;
+    }
+    voice.on = true; voice.muted = false;
+    const pc = buildPC();
+    for (const t of voice.local.getAudioTracks()) pc.addTrack(t, voice.local);
+    refreshVoiceUI();
+    return;
+  }
+  voice.muted = !voice.muted;
+  if (voice.local) voice.local.getAudioTracks().forEach((t) => { t.enabled = !voice.muted; });
+  refreshVoiceUI();
+}
+
+function voiceStop() {
+  try { if (voice.local) voice.local.getTracks().forEach((t) => t.stop()); } catch (e) {}
+  try { if (voice.pc) voice.pc.close(); } catch (e) {}
+  clearInterval(voice.meter);
+  voice.pc = null; voice.local = null; voice.remote = null; voice.on = false; voice.muted = true; voice.peerState = ''; voice.pending = [];
+}
+
 /* ---------- actions ---------- */
 const ACTIONS = {
   home: () => go('home'),
-  'go-upload': () => go('upload'),
+  'go-upload': () => { app.files = []; app.examName = ''; app.sessionBankId = null; app.generating = false; go('upload'); },
+  'count-mode': (el) => {
+    app.countMode = el.dataset.mode;
+    app.countValue = app.countMode === 'per' ? 12 : app.files.length * 12;
+    renderNameCard();
+  },
+  'analyze-all': async () => {
+    if (!app.files.length) { toast('اختار ملف واحد على الأقل'); return; }
+    const nameInp = $('#exam-name');
+    if (nameInp) app.examName = nameInp.value;
+    if (!(app.examName || '').trim()) app.examName = defaultExamName();
+    app.sessionBankId = 'b' + Date.now();
+    app.files.forEach((f) => { f.status = 'ready'; f.questions = null; f.progress = 0; f.error = ''; });
+    await runAll(app.files.map((_, i) => i));
+  },
+  'retry-file': async (el) => {
+    const i = Number(el.dataset.i);
+    if (!app.files[i] || app.generating) return;
+    app.files[i].status = 'ready'; app.files[i].questions = null; app.files[i].progress = 0;
+    await runAll([i]);
+  },
+  'remove-file': (el) => {
+    const i = Number(el.dataset.i);
+    if (app.generating) return;
+    app.files.splice(i, 1);
+    renderPicked(); renderProgress();
+  },
+  'start-exam': async () => {
+    const bank = saveExam();
+    if (!bank || !bank.questions.length) { toast('مفيش أسئلة جاهزة'); return; }
+    const name = (getName() || '').trim();
+    if (!name) { toast('اكتب اسمك الأول'); go('home'); return; }
+    try {
+      const j = await api('/api/rooms', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bank, name }) });
+      setSession({ code: j.code, pid: j.playerId, name });
+      history.replaceState(null, '', '/?room=' + j.code);
+      app.room = null; app.files = []; app.examName = ''; app.sessionBankId = null;
+      openStream(); go('lobby');
+    } catch (e) { toast(e.message); }
+  },
+  mic: () => micToggle(),
   analyze: () => startAnalysis(),
   'create-room': async (el) => {
     const name = (getName() || '').trim();
@@ -371,6 +736,7 @@ const ACTIONS = {
     catch (e) { toast(link, 4000); }
   },
   leave: () => {
+    voiceStop();
     if (app.es) { app.es.close(); app.es = null; }
     clearSession();
     history.replaceState(null, '', '/');
