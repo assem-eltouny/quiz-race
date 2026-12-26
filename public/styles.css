@@ -129,3 +129,13 @@ main{padding-bottom:calc(132px + env(safe-area-inset-bottom))}
 
 #qcard{padding-bottom:88px}
 .vfab{width:58px;height:58px}
+
+.vwrap{position:fixed;top:calc(66px + env(safe-area-inset-top));right:12px;left:auto;z-index:45;display:flex;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none}
+.vfab{pointer-events:auto;position:relative;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,var(--a1),var(--a2));color:#06101f;border:0;box-shadow:0 14px 30px -14px var(--a2);opacity:.55;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:opacity .18s,transform .14s,background .2s}
+.vfab.live{opacity:1;background:linear-gradient(135deg,#f43f5e,#ec4899);color:#fff;animation:vpulse 1.4s infinite}
+.vfab:active{opacity:.9;transform:scale(.94)}
+.vfab:disabled{opacity:.3;filter:grayscale(.4);animation:none}
+.vfab .vicon{font-size:21px;line-height:1}
+.vlabel{pointer-events:none;font-size:10.5px;font-weight:700;padding:4px 8px;border-radius:99px;background:rgba(8,11,22,.8);border:1px solid var(--line);color:var(--txt);opacity:.85;white-space:nowrap}
+.vpeer{pointer-events:none;padding:6px 10px;border-radius:99px;background:rgba(34,197,94,.16);border:1px solid rgba(34,197,94,.5);color:#d8ffe8;font-size:11px;font-weight:700}
+#qcard{padding-bottom:18px}

@@ -41,6 +41,8 @@ function render() {
   $('#app').innerHTML = `<div class="view">${html}</div>`;
   $('#btn-home').hidden = app.view === 'home';
   if (VIEWS[app.view + '_after']) VIEWS[app.view + '_after']();
+  if (app.room && (app.view === 'lobby' || app.view === 'game' || app.view === 'done')) mountVoiceFab();
+  else unmountVoiceFab();
 }
 
 VIEWS.home = () => {
@@ -438,7 +440,6 @@ VIEWS.game = () => {
           <span class="k">${['أ', 'ب', 'ج', 'د'][i]}</span><span>${T(o)}</span></button>`;
       }).join('')}
     </div>
-    ${voiceFab(others[0])}
     ${(!revealed && me.answered) ? `<p class="waiting"><span class="wait-dot"></span> استلمنا إجابتك — ${others[0] ? (others[0].answered ? 'زميلك جاوب كمان، بنكشف الإجابة…' : 'مستنيين زميلك…') : 'مستنيين زميلك…'}</p>` : ''}
     ${(!revealed && !me.answered) ? `<p class="tiny muted" style="margin-top:6px">جاوب بسرعة — الأسرع بياخد نقاط أكتر.</p>` : ''}
     ${revealed ? `
@@ -457,13 +458,7 @@ VIEWS.game = () => {
 VIEWS.game_after = () => {
   const r = app.room;
   if (!r) return;
-  const fab = document.getElementById('vfab');
-  if (fab) {
-    fab.addEventListener('pointerdown', (e) => { e.preventDefault(); try { fab.setPointerCapture(e.pointerId); } catch (err) {} voicePressStart(); });
-    ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => fab.addEventListener(ev, (e) => { e.preventDefault(); voicePressEnd(); }));
-    fab.addEventListener('contextmenu', (e) => e.preventDefault());
-  }
-  refreshVoiceUI();
+
   clearInterval(app.tick);
   app.tick = setInterval(() => {
     const bar = $('#tbar');
@@ -533,27 +528,64 @@ function openStream() {
 /* ---------- voice chat (WebRTC, server = signaling) ---------- */
 const voice = { pc: null, local: null, remote: null, on: false, muted: true, peerState: '', pending: [], analyser: null, meter: 0, ctx: null };
 
-function voiceFab(other) {
-  const name = (other && other.name) || 'زميلك';
+function mountVoiceFab() {
+  let wrap = document.getElementById('vwrap');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'vwrap';
+    wrap.className = 'vwrap';
+    document.body.appendChild(wrap);
+  }
+  const other = (app.room && (app.room.players || []).find((p) => !p.isMe)) || null;
   const peerHere = !!(other && other.connected);
-  const live = voice.on && !voice.muted;
-  const label = live ? 'بتتكلم…' : (peerHere ? 'اضغط باستمرار' : 'مستني زميلك');
-  return `<div class="vwrap">
-    <button class="vfab ${live ? 'live' : ''}" id="vfab" data-act="mic-hold" ${peerHere ? '' : 'disabled'} aria-label="اضغط باستمرار للتحدث">
+  const name = (other && other.name) || 'زميلك';
+  wrap.innerHTML = `<button class="vfab" id="vfab" type="button" aria-label="المايك" ${peerHere ? '' : 'disabled'}>
       <span class="vicon">🎙</span>
-      <span class="vlabel">${T(label)}</span>
     </button>
-    <div class="vpeer" id="vspeak" hidden>🔊 ${T(name)} بيعمل صوت</div>
-  </div>`;
+    <span class="vlabel" id="vlabel">${T(peerHere ? 'المايك مقفول' : 'مستني زميلك')}</span>
+    <div class="vpeer" id="vspeak" hidden>🔊 ${T(name)} بيعمل صوت</div>`;
+  const fab = document.getElementById('vfab');
+  let holdTimer = null, held = false, justHeld = false;
+  fab.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    try { fab.setPointerCapture(e.pointerId); } catch (err) {}
+    holdTimer = setTimeout(async () => { held = true; justHeld = true; await voicePressStart(); }, 300);
+  });
+  const release = (e) => {
+    if (e) e.preventDefault();
+    clearTimeout(holdTimer);
+    if (held) { held = false; voicePressEnd(); setTimeout(() => { justHeld = false; }, 400); }
+  };
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => fab.addEventListener(ev, release));
+  fab.addEventListener('click', async (e) => {
+    e.preventDefault();
+    if (justHeld) return;
+    await voiceToggle();
+  });
+  fab.addEventListener('contextmenu', (e) => e.preventDefault());
+  refreshVoiceUI();
+}
+
+function unmountVoiceFab() {
+  const wrap = document.getElementById('vwrap');
+  if (wrap) wrap.remove();
+}
+
+async function voiceToggle() {
+  if (!voice.on) { await voicePressStart(); if (voice.on) voice.muted = false; refreshVoiceUI(); return; }
+  voice.muted = !voice.muted;
+  if (voice.local) voice.local.getAudioTracks().forEach((t) => { t.enabled = !voice.muted; });
+  refreshVoiceUI();
 }
 
 function refreshVoiceUI() {
   const fab = document.getElementById('vfab');
   if (!fab) return;
-  const live = voice.on && !voice.muted;
-  fab.classList.toggle('live', live);
-  const lbl = fab.querySelector('.vlabel');
-  if (lbl) lbl.textContent = live ? 'بتتكلم…' : (fab.disabled ? 'مستني زميلك' : 'اضغط باستمرار');
+  const open = voice.on && !voice.muted;
+  fab.classList.toggle('live', open);
+  fab.setAttribute('aria-pressed', open ? 'true' : 'false');
+  const lbl = document.getElementById('vlabel');
+  if (lbl) lbl.textContent = fab.disabled ? 'مستني زميلك' : (open ? 'المايك شغال' : (voice.on ? 'المايك مقفول' : 'اضغط للمكالمة'));
 }
 
 function sendSig(kind, data) {
@@ -730,7 +762,7 @@ const ACTIONS = {
       openStream(); go('lobby');
     } catch (e) { toast(e.message); }
   },
-  'mic-hold': () => voicePressStart(),
+
   analyze: () => startAnalysis(),
   'create-room': async (el) => {
     const name = (getName() || '').trim();
@@ -785,6 +817,7 @@ const ACTIONS = {
   },
   leave: () => {
     voiceStop();
+    unmountVoiceFab();
     if (app.es) { app.es.close(); app.es = null; }
     clearSession();
     history.replaceState(null, '', '/');
