@@ -159,13 +159,8 @@ const MCQ_PROMPT = (count) => `أنت مصمم أسئلة للمراجعة ال�
 const jobs = new Map();
 function setJob(id, patch) { const j = jobs.get(id); if (j) Object.assign(j, patch, { updatedAt: Date.now() }); }
 
-async function runAnalysis(jobId, buffer, fileName, count) {
-  try {
-    setJob(jobId, { progress: 8, message: 'رفع المحاضرة إلى محرك التحليل…' });
-    const uri = await uploadPdf(buffer, fileName);
-    setJob(jobId, { progress: 25, message: 'قراءة المحاضرة وتوليد أسئلة التعريفات والمواضيع…' });
-    const out = await generateJSON([{ file_data: { mime_type: 'application/pdf', file_uri: uri } }, { text: MCQ_PROMPT(count) }], { temperature: 0.4, maxOutputTokens: 8192 });
-    const qs = (out.questions || []).map((q) => {
+function normalizeQuestions(out) {
+  return (out.questions || []).map((q) => {
       const options = (q.options || []).map((o) => String(o).trim()).filter(Boolean);
       if (options.length < 4 || !Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex > 3) return null;
       if (!String(q.stem || '').trim()) return null;
@@ -175,6 +170,21 @@ async function runAnalysis(jobId, buffer, fileName, count) {
         topic: deent(q.topic).trim()
       };
     }).filter(Boolean);
+}
+
+async function runAnalysis(jobId, buffer, fileName, count) {
+  try {
+    setJob(jobId, { progress: 8, message: 'رفع المحاضرة إلى محرك التحليل…' });
+    const uri = await uploadPdf(buffer, fileName);
+    setJob(jobId, { progress: 25, message: 'قراءة المحاضرة وتوليد أسئلة التعريفات والمواضيع…' });
+    let out = await generateJSON([{ file_data: { mime_type: 'application/pdf', file_uri: uri } }, { text: MCQ_PROMPT(count) }], { temperature: 0.4, maxOutputTokens: 8192 });
+    let qs = normalizeQuestions(out);
+    if (qs.length < 4) {
+      setJob(jobId, { progress: 60, message: 'إعادة المحاولة بعدد أسئلة أقل…' });
+      const retryCount = Math.max(4, Math.min(6, count - 3));
+      out = await generateJSON([{ file_data: { mime_type: 'application/pdf', file_uri: uri } }, { text: MCQ_PROMPT(retryCount) + '\nمهم: أنشئ ' + retryCount + ' أسئلة على الأقل، كل سؤال بأربعة خيارات وcorrectIndex صحيح.' }], { temperature: 0.6, maxOutputTokens: 8192 });
+      qs = normalizeQuestions(out);
+    }
     if (qs.length < 4) throw new Error('few_questions');
     setJob(jobId, { status: 'done', progress: 100, result: { title: deent(out.title || fileName.replace(/\.pdf$/i, '')), questions: qs, createdAt: Date.now() }, message: `تم توليد ${qs.length} سؤالًا.` });
   } catch (err) {
