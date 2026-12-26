@@ -558,6 +558,7 @@ function buildPC() {
   pc.onicecandidate = (e) => { if (e.candidate) sendSig('ice', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate); };
   pc.ontrack = (e) => { voice.remote = e.streams[0] || new MediaStream([e.track]); attachRemote(voice.remote); };
   pc.onnegotiationneeded = async () => {
+    if (pc.signalingState !== 'stable') return;
     try { await pc.setLocalDescription(await pc.createOffer()); sendSig('offer', pc.localDescription); } catch (e) {}
   };
   pc.onconnectionstatechange = () => { voice.peerState = pc.connectionState; refreshVoiceUI(); };
@@ -625,6 +626,12 @@ async function micToggle() {
     const pc = buildPC();
     for (const t of voice.local.getAudioTracks()) pc.addTrack(t, voice.local);
     refreshVoiceUI();
+    try {
+      if (pc.signalingState === 'stable') {
+        await pc.setLocalDescription(await pc.createOffer());
+        sendSig('offer', pc.localDescription);
+      }
+    } catch (e) {}
     return;
   }
   voice.muted = !voice.muted;
