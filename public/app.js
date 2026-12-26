@@ -393,6 +393,7 @@ VIEWS.lobby = () => {
         </div>`).join('')}
     </div>
     ${r.players.length < 2 ? `<p class="waiting"><span class="wait-dot"></span> ابعت اللينك لزميلك عشان يخش</p>` : `<p class="tiny muted" style="margin-top:10px">كلكم جاهزين — ابدأوا.</p>`}
+    <p class="tiny muted" style="margin-top:8px">النقاط على الإجابة الصح — مفيش سباق وقت. السؤال بينتقل لما الاتنين يجاوبوا.</p>
   </div>
 
   ${me.isHost ? `<button class="btn primary" data-act="start">ابدأ المباراة ⚡</button>` : `<div class="card" style="text-align:center"><p class="small muted">استنى صاحب الغرفة يبدأ…</p><div style="margin-top:10px"><span class="spin"></span></div></div>`}
@@ -411,7 +412,7 @@ VIEWS.game = () => {
     <div class="pscore ${p.isMe ? 'me' : ''} ${p.answered ? 'answered' : ''}">
       <div class="nm">${T(p.name)}${p.isMe ? ' (أنت)' : ''}</div>
       <b>${nf(p.score)}</b>
-      <div class="tiny" style="color:${p.answered ? 'var(--ok)' : 'var(--warn)'}">${p.answered ? 'جاوب ✓' : (p.connected ? 'بيفكر…' : 'غير متصل')}</div>
+      <div class="tiny" style="color:${p.answered ? 'var(--ok)' : (p.connected ? 'var(--warn)' : 'var(--bad)')}">${p.answered ? 'جاوب ✓' : (p.connected ? 'لسه بيجاوب…' : 'غير متصل')}</div>
     </div>`;
   return `
   <div class="card" id="qcard">
@@ -419,7 +420,7 @@ VIEWS.game = () => {
       <span class="qnum">سؤال ${nf(r.qIndex + 1)} من ${nf(r.total)}</span>
       ${q.topic ? `<span class="pill">${T(q.topic)}</span>` : ''}
     </div>
-    <div class="timerbar"><i id="tbar" class="${revealed ? 'low' : ''}" style="width:${revealed ? 0 : 100}%"></i></div>
+    <div class="timerbar" ${revealed ? '' : 'hidden'}><i id="tbar" class="low" style="width:100%"></i></div>
     <div class="versus" style="margin:14px 0">
       ${card(me)}
       <span class="vs">VS</span>
@@ -440,11 +441,13 @@ VIEWS.game = () => {
           <span class="k">${['أ', 'ب', 'ج', 'د'][i]}</span><span>${T(o)}</span></button>`;
       }).join('')}
     </div>
-    ${(!revealed && me.answered) ? `<p class="waiting"><span class="wait-dot"></span> استلمنا إجابتك — ${others[0] ? (others[0].answered ? 'زميلك جاوب كمان، بنكشف الإجابة…' : 'مستنيين زميلك…') : 'مستنيين زميلك…'}</p>` : ''}
-    ${(!revealed && !me.answered) ? `<p class="tiny muted" style="margin-top:6px">جاوب بسرعة — الأسرع بياخد نقاط أكتر.</p>` : ''}
+    ${(!revealed && me.answered) ? `<p class="waiting"><span class="wait-dot"></span> ${others[0] ? (others[0].answered ? 'زميلك جاوب كمان — بنكشف الإجابة…' : (others[0].connected ? 'مستني زميلك يجاوب…' : 'زميلك فصل — بنستناه يرجع ثواني…')) : 'مستنيين زميلك…'}</p>` : ''}
+    ${(!revealed && !me.answered && others[0] && others[0].answered) ? `<p class="waiting"><span class="wait-dot"></span> زميلك جاوب ✓ — مستني إجابتك</p>` : ''}
+    ${(!revealed && r.graceUntil) ? `<p class="waiting"><span class="wait-dot"></span> <span id="grace">زميلك فصل — بنستناه يرجع…</span></p>` : ''}
+    ${!revealed ? `<p class="tiny muted" style="margin-top:8px">خد وقتك. النقاط على الإجابة الصح، مفيش سباق وقت — والسؤال مش بينتقل غير لما الاتنين يجاوبوا.</p>` : ''}
     ${revealed ? `
       <div class="reveal ${me.answered && app.myChoice === q.correctIndex ? 'ok' : 'bad'}" style="margin-top:6px">
-        <h4>${me.answered && app.myChoice === q.correctIndex ? '✅ إجابة صحيحة' : me.answered ? '❌ إجابة غير صحيحة' : '⏱ الوقت خلص'}</h4>
+        <h4>${me.answered && app.myChoice === q.correctIndex ? '✅ إجابة صحيحة' : me.answered ? '❌ إجابة غير صحيحة' : '⏱ مفيش إجابة'}</h4>
         <p class="small"><b>الإجابة الصحيحة:</b> ${T(q.options[q.correctIndex])}</p>
         ${q.explanation ? `<p class="small muted" style="margin-top:6px">${T(q.explanation)}</p>` : ''}
         ${q.page ? `<p class="tiny muted" style="margin-top:6px">صفحة ${T(q.page)}</p>` : ''}
@@ -462,11 +465,12 @@ VIEWS.game_after = () => {
   clearInterval(app.tick);
   app.tick = setInterval(() => {
     const bar = $('#tbar');
-    if (!bar || !r.endsAt) return;
-    const left = Math.max(0, r.endsAt - Date.now());
-    const span = r.status === 'question' ? 30000 : 7000;
-    bar.style.width = Math.min(100, (left / span) * 100) + '%';
-    if (left < 8000) bar.classList.add('low');
+    if (bar && r.endsAt) {
+      const left = Math.max(0, r.endsAt - Date.now());
+      bar.style.width = Math.min(100, (left / 7000) * 100) + '%';
+    }
+    const g = $('#grace');
+    if (g && r.graceUntil) g.textContent = 'زميلك فصل — بنستناه يرجع… ' + nf(Math.max(0, Math.ceil((r.graceUntil - Date.now()) / 1000)));
   }, 250);
 };
 
@@ -511,6 +515,11 @@ function openStream() {
   if (app.es) { app.es.close(); app.es = null; }
   const es = new EventSource(`/api/rooms/${s.code}/stream?pid=${encodeURIComponent(s.pid)}`);
   app.es = es;
+  let wasOpen = false;
+  es.onopen = () => {
+    if (wasOpen) voiceResume();
+    wasOpen = true;
+  };
   es.addEventListener('sig', (ev) => { try { voiceSignal(JSON.parse(ev.data)); } catch (e) {} });
   es.onmessage = (ev) => {
     try {
@@ -526,7 +535,23 @@ function openStream() {
 }
 
 /* ---------- voice chat (WebRTC, server = signaling) ---------- */
-const voice = { pc: null, local: null, remote: null, on: false, muted: true, peerState: '', pending: [], analyser: null, meter: 0, ctx: null };
+/* Free ICE pool: Google STUN + Open Relay TURN (Metered) so mobile networks
+   behind symmetric NAT still get through. Both sides use the same list. */
+const ICE_SERVERS = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+];
+
+const voice = { pc: null, local: null, remote: null, on: false, muted: true, pending: [], analyser: null, meter: 0, ctx: null, restarts: 0, discTimer: null, makingOffer: false, ignoreOffer: false };
+
+const peerPlayer = () => (app.room && (app.room.players || []).find((p) => !p.isMe)) || null;
+/* Perfect negotiation: one side is polite and gives way when offers collide. */
+const isPolite = () => {
+  const s = getSession(); const o = peerPlayer();
+  return !!(s && o && String(s.pid) > String(o.id));
+};
 
 function mountVoiceFab() {
   let wrap = document.getElementById('vwrap');
@@ -534,35 +559,36 @@ function mountVoiceFab() {
     wrap = document.createElement('div');
     wrap.id = 'vwrap';
     wrap.className = 'vwrap';
+    wrap.innerHTML = `<button class="vfab" id="vfab" type="button" aria-label="المايك"><span class="vicon">🎙</span></button>
+      <span class="vconn" id="vconn" hidden></span>
+      <span class="vlabel" id="vlabel">اضغط للمكالمة</span>
+      <div class="vpeer" id="vspeak" hidden></div>`;
     document.body.appendChild(wrap);
+    const fab = document.getElementById('vfab');
+    let holdTimer = null, held = false, justHeld = false;
+    fab.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      try { fab.setPointerCapture(e.pointerId); } catch (err) {}
+      holdTimer = setTimeout(async () => { held = true; justHeld = true; await voicePressStart(); }, 300);
+    });
+    const release = (e) => {
+      if (e) e.preventDefault();
+      clearTimeout(holdTimer);
+      if (held) { held = false; voicePressEnd(); setTimeout(() => { justHeld = false; }, 400); }
+    };
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => fab.addEventListener(ev, release));
+    fab.addEventListener('click', async (e) => {
+      e.preventDefault();
+      if (justHeld) return;
+      const a = document.getElementById('remoteAudio');
+      if (a && a.play) a.play().catch(() => {});
+      await voiceToggle();
+    });
+    fab.addEventListener('contextmenu', (e) => e.preventDefault());
   }
-  const other = (app.room && (app.room.players || []).find((p) => !p.isMe)) || null;
-  const peerHere = !!(other && other.connected);
-  const name = (other && other.name) || 'زميلك';
-  wrap.innerHTML = `<button class="vfab" id="vfab" type="button" aria-label="المايك" ${peerHere ? '' : 'disabled'}>
-      <span class="vicon">🎙</span>
-    </button>
-    <span class="vlabel" id="vlabel">${T(peerHere ? 'المايك مقفول' : 'مستني زميلك')}</span>
-    <div class="vpeer" id="vspeak" hidden>🔊 ${T(name)} بيعمل صوت</div>`;
-  const fab = document.getElementById('vfab');
-  let holdTimer = null, held = false, justHeld = false;
-  fab.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    try { fab.setPointerCapture(e.pointerId); } catch (err) {}
-    holdTimer = setTimeout(async () => { held = true; justHeld = true; await voicePressStart(); }, 300);
-  });
-  const release = (e) => {
-    if (e) e.preventDefault();
-    clearTimeout(holdTimer);
-    if (held) { held = false; voicePressEnd(); setTimeout(() => { justHeld = false; }, 400); }
-  };
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => fab.addEventListener(ev, release));
-  fab.addEventListener('click', async (e) => {
-    e.preventDefault();
-    if (justHeld) return;
-    await voiceToggle();
-  });
-  fab.addEventListener('contextmenu', (e) => e.preventDefault());
+  const sp = document.getElementById('vspeak');
+  const other = peerPlayer();
+  if (sp) sp.textContent = other ? '🔊 ' + other.name + ' بيعمل صوت' : '';
   refreshVoiceUI();
 }
 
@@ -572,20 +598,44 @@ function unmountVoiceFab() {
 }
 
 async function voiceToggle() {
-  if (!voice.on) { await voicePressStart(); if (voice.on) voice.muted = false; refreshVoiceUI(); return; }
+  if (!voice.on) { await voicePressStart(); refreshVoiceUI(); return; }
   voice.muted = !voice.muted;
   if (voice.local) voice.local.getAudioTracks().forEach((t) => { t.enabled = !voice.muted; });
   refreshVoiceUI();
 }
 
+function connState() {
+  if (!voice.on) return 'off';
+  if (!voice.pc) return 'new';
+  return voice.pc.connectionState || voice.pc.iceConnectionState || 'new';
+}
+
 function refreshVoiceUI() {
   const fab = document.getElementById('vfab');
   if (!fab) return;
+  const other = peerPlayer();
+  const peerHere = !!(other && other.connected);
+  fab.disabled = !peerHere && !voice.on;
   const open = voice.on && !voice.muted;
   fab.classList.toggle('live', open);
   fab.setAttribute('aria-pressed', open ? 'true' : 'false');
+  const st = connState();
   const lbl = document.getElementById('vlabel');
-  if (lbl) lbl.textContent = fab.disabled ? 'مستني زميلك' : (open ? 'المايك شغال' : (voice.on ? 'المايك مقفول' : 'اضغط للمكالمة'));
+  let text = 'اضغط للمكالمة';
+  if (!peerHere && !voice.on) text = 'مستني زميلك';
+  else if (!voice.on) text = 'اضغط للمكالمة';
+  else if (st === 'connected') text = open ? 'المايك شغال' : 'المايك مقفول';
+  else if (st === 'failed' || st === 'disconnected') text = 'مفصول — بيحاول يرجع';
+  else text = 'بيتصل…';
+  if (lbl) lbl.textContent = text;
+  const conn = document.getElementById('vconn');
+  if (conn) {
+    conn.hidden = !voice.on;
+    if (voice.on) {
+      conn.className = 'vconn ' + (st === 'connected' ? 'ok' : (st === 'failed' || st === 'disconnected') ? 'bad' : 'wait');
+      conn.textContent = st === 'connected' ? 'متصل' : (st === 'failed' || st === 'disconnected') ? 'مفصول' : 'بيحاول يرجع';
+    }
+  }
 }
 
 function sendSig(kind, data) {
@@ -596,15 +646,20 @@ function sendSig(kind, data) {
 
 function buildPC() {
   if (voice.pc) return voice.pc;
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] });
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceCandidatePoolSize: 2 });
   voice.pc = pc;
   pc.onicecandidate = (e) => { if (e.candidate) sendSig('ice', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate); };
   pc.ontrack = (e) => { voice.remote = e.streams[0] || new MediaStream([e.track]); attachRemote(voice.remote); };
   pc.onnegotiationneeded = async () => {
     if (pc.signalingState !== 'stable') return;
-    try { await pc.setLocalDescription(await pc.createOffer()); sendSig('offer', pc.localDescription); } catch (e) {}
+    try {
+      voice.makingOffer = true;
+      await pc.setLocalDescription(await pc.createOffer());
+      sendSig('offer', pc.localDescription);
+    } catch (err) {} finally { voice.makingOffer = false; }
   };
-  pc.onconnectionstatechange = () => { voice.peerState = pc.connectionState; refreshVoiceUI(); };
+  pc.onconnectionstatechange = () => onConnState(pc.connectionState);
+  pc.oniceconnectionstatechange = () => { if (pc.iceConnectionState === 'failed') onConnState('failed'); };
   return pc;
 }
 
@@ -637,19 +692,73 @@ function startMeter(stream) {
   } catch (e) {}
 }
 
+/* connection watchdog: disconnect → wait a moment, then ICE restart, then rebuild */
+function onConnState(st) {
+  refreshVoiceUI();
+  if (st === 'connected') {
+    voice.restarts = 0;
+    clearTimeout(voice.discTimer); voice.discTimer = null;
+    return;
+  }
+  if (st === 'disconnected') {
+    if (!voice.discTimer) voice.discTimer = setTimeout(() => { voice.discTimer = null; if (connState() !== 'connected') tryIceRestart(); }, 2500);
+    return;
+  }
+  if (st === 'failed') { clearTimeout(voice.discTimer); voice.discTimer = null; tryIceRestart(); }
+}
+
+async function tryIceRestart() {
+  if (!voice.on) return;
+  const pc = voice.pc;
+  voice.restarts += 1;
+  if (!pc || voice.restarts > 3) { rebuildPC(); return; }
+  refreshVoiceUI();
+  try {
+    if (pc.signalingState !== 'stable') return;
+    await pc.setLocalDescription(await pc.createOffer({ iceRestart: true }));
+    sendSig('offer', pc.localDescription);
+  } catch (e) { rebuildPC(); }
+}
+
+function rebuildPC() {
+  const old = voice.pc;
+  voice.pc = null;
+  voice.pending = [];
+  try {
+    if (old) { old.onnegotiationneeded = null; old.onicecandidate = null; old.onconnectionstatechange = null; old.close(); }
+  } catch (e) {}
+  if (!voice.on || !voice.local) { refreshVoiceUI(); return; }
+  const pc = buildPC();
+  for (const t of voice.local.getAudioTracks()) pc.addTrack(t, voice.local);
+  refreshVoiceUI();
+}
+
+/* the stream dropped and came back (phone slept, tunnel, wifi→4G) */
+function voiceResume() {
+  if (!voice.on) return;
+  if (!voice.pc) { rebuildPC(); return; }
+  if (connState() === 'connected') return;
+  tryIceRestart();
+}
+
 async function voiceSignal(m) {
   if (!m || !m.kind) return;
   const pc = buildPC();
   try {
     if (m.kind === 'offer') {
+      const collision = voice.makingOffer || pc.signalingState !== 'stable';
+      voice.ignoreOffer = !isPolite() && collision;
+      if (voice.ignoreOffer) return;
+      if (collision) {
+        try { await pc.setLocalDescription({ type: 'rollback' }); } catch (e) { rebuildPC(); return; }
+      }
       await pc.setRemoteDescription(m.data);
-      const ans = await pc.createAnswer();
-      await pc.setLocalDescription(ans);
+      await pc.setLocalDescription(await pc.createAnswer());
       sendSig('answer', pc.localDescription);
     } else if (m.kind === 'answer') {
       if (pc.signalingState === 'have-local-offer') await pc.setRemoteDescription(m.data);
     } else if (m.kind === 'ice') {
-      if (pc.remoteDescription) await pc.addIceCandidate(m.data).catch(() => {});
+      if (pc.remoteDescription) { try { await pc.addIceCandidate(m.data); } catch (e) {} }
       else voice.pending.push(m.data);
     }
   } catch (e) {}
@@ -666,17 +775,23 @@ async function voicePressStart() {
       return;
     }
     voice.on = true;
-    const pc = buildPC();
-    for (const t of voice.local.getAudioTracks()) pc.addTrack(t, voice.local);
-    try {
-      if (pc.signalingState === 'stable') {
-        await pc.setLocalDescription(await pc.createOffer());
-        sendSig('offer', pc.localDescription);
-      }
-    } catch (e) {}
+    const tracks = voice.local.getAudioTracks();
+    if (!voice.pc) {
+      const pc = buildPC();
+      for (const t of tracks) pc.addTrack(t, voice.local);
+    } else if (voice.pc.connectionState === 'failed' || voice.pc.connectionState === 'closed') {
+      rebuildPC();
+    } else {
+      const have = voice.pc.getSenders().map((s) => s.track).filter(Boolean);
+      const missing = tracks.filter((t) => !have.includes(t));
+      for (const t of missing) voice.pc.addTrack(t, voice.local);
+      if (!missing.length && voice.pc.connectionState !== 'connected') tryIceRestart();
+    }
   }
   voice.muted = false;
   if (voice.local) voice.local.getAudioTracks().forEach((t) => { t.enabled = true; });
+  const a = document.getElementById('remoteAudio');
+  if (a && a.play) a.play().catch(() => {});
   refreshVoiceUI();
 }
 
@@ -687,37 +802,17 @@ function voicePressEnd() {
   refreshVoiceUI();
 }
 
-async function micToggle() {
-  if (!voice.on) {
-    try {
-      voice.local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
-    } catch (e) {
-      toast('مش قادر أفتح المايك. لازم تسمح للمتصفح بالوصول للمايك.', 4200);
-      return;
-    }
-    voice.on = true; voice.muted = false;
-    const pc = buildPC();
-    for (const t of voice.local.getAudioTracks()) pc.addTrack(t, voice.local);
-    refreshVoiceUI();
-    try {
-      if (pc.signalingState === 'stable') {
-        await pc.setLocalDescription(await pc.createOffer());
-        sendSig('offer', pc.localDescription);
-      }
-    } catch (e) {}
-    return;
-  }
-  voice.muted = !voice.muted;
-  if (voice.local) voice.local.getAudioTracks().forEach((t) => { t.enabled = !voice.muted; });
-  refreshVoiceUI();
-}
-
 function voiceStop() {
   try { if (voice.local) voice.local.getTracks().forEach((t) => t.stop()); } catch (e) {}
   try { if (voice.pc) voice.pc.close(); } catch (e) {}
   clearInterval(voice.meter);
-  voice.pc = null; voice.local = null; voice.remote = null; voice.on = false; voice.muted = true; voice.peerState = ''; voice.pending = [];
+  clearTimeout(voice.discTimer);
+  voice.pc = null; voice.local = null; voice.remote = null; voice.on = false; voice.muted = true;
+  voice.pending = []; voice.restarts = 0; voice.discTimer = null; voice.makingOffer = false; voice.ignoreOffer = false;
+  refreshVoiceUI();
 }
+
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') voiceResume(); });
 
 /* ---------- actions ---------- */
 const ACTIONS = {

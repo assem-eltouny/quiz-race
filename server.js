@@ -200,8 +200,10 @@ async function runAnalysis(jobId, buffer, fileName, count) {
 /* ------------------------------ rooms ------------------------------ */
 const rooms = new Map();
 const streams = new Map();
-const Q_SECONDS = 30;
+const Q_HARD_CAP_SECONDS = 120; // absolute ceiling so a room can never hang
+const PEER_GRACE_SECONDS = 20;  // wait after the other player drops mid-question
 const REVEAL_SECONDS = 7;
+const POINTS_CORRECT = 100;     // correctness only — no speed bonus
 
 function makeCode() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -223,7 +225,11 @@ function publicState(room, pid) {
       correctIndex: revealed ? q.correctIndex : null,
       explanation: revealed ? q.explanation : null
     } : null,
-    endsAt: room.status === 'question' ? room.questionEndsAt : room.status === 'reveal' ? room.revealEndsAt : 0,
+    endsAt: room.status === 'reveal' ? room.revealEndsAt : 0,
+    graceUntil: room.status === 'question' ? (room.graceUntil || 0) : 0,
+    awaiting: room.status === 'question'
+      ? room.players.filter((p) => p.connected && !(p.answers && p.answers[room.qIndex])).map((p) => p.id)
+      : [],
     players: room.players.map((p) => ({
       id: p.id, name: p.name, score: p.score, connected: !!p.connected,
       answered: !!(p.answers && p.answers[room.qIndex]), lastPoints: p.lastPoints || 0, isMe: p.id === pid
@@ -248,29 +254,55 @@ function broadcast(room) {
   }
 }
 function clearTimer(room) { if (room.timer) { clearTimeout(room.timer); room.timer = null; } }
+function clearGrace(room) { if (room.graceTimer) { clearTimeout(room.graceTimer); room.graceTimer = null; } room.graceUntil = 0; }
+function allActiveAnswered(room) {
+  const active = room.players.filter((p) => p.connected);
+  return active.length > 0 && active.every((p) => p.answers && p.answers[room.qIndex]);
+}
 
 function startQuestion(room) {
   clearTimer(room);
+  clearGrace(room);
   room.status = 'question';
   room.questionStartedAt = Date.now();
-  room.questionEndsAt = room.questionStartedAt + Q_SECONDS * 1000;
+  room.questionEndsAt = 0; // no countdown: the round waits for both answers
+  room.revealPending = false;
   for (const p of room.players) p.lastPoints = 0;
   broadcast(room);
-  room.timer = setTimeout(() => revealQuestion(room), Q_SECONDS * 1000);
+  room.timer = setTimeout(() => revealQuestion(room), Q_HARD_CAP_SECONDS * 1000);
+}
+
+/* Both answered → reveal. If the other player dropped mid-question, give them
+   a grace window to come back before finishing the round. */
+function maybeReveal(room, delay) {
+  if (room.status !== 'question' || room.revealPending) return;
+  room.revealPending = true;
+  setTimeout(() => {
+    room.revealPending = false;
+    if (room.status === 'question' && allActiveAnswered(room)) revealQuestion(room);
+  }, delay == null ? 600 : delay);
+}
+function scheduleGrace(room) {
+  if (room.status !== 'question' || room.graceTimer) return;
+  room.graceUntil = Date.now() + PEER_GRACE_SECONDS * 1000;
+  broadcast(room);
+  room.graceTimer = setTimeout(() => {
+    room.graceTimer = null;
+    room.graceUntil = 0;
+    if (room.status === 'question') revealQuestion(room);
+  }, PEER_GRACE_SECONDS * 1000);
 }
 
 function revealQuestion(room) {
   if (room.status !== 'question') return;
   clearTimer(room);
+  clearGrace(room);
   const now = Date.now();
   for (const p of room.players) {
     const a = p.answers[room.qIndex];
     if (!a) { p.lastPoints = 0; continue; }
-    if (a.correct) {
-      const remain = Math.max(0, room.questionEndsAt - a.at);
-      a.points = 100 + Math.round(50 * (remain / (Q_SECONDS * 1000)));
-      p.score += a.points; p.lastPoints = a.points;
-    } else { a.points = 0; p.lastPoints = 0; }
+    if (a.correct) { a.points = POINTS_CORRECT; p.score += POINTS_CORRECT; p.lastPoints = POINTS_CORRECT; }
+    else { a.points = 0; p.lastPoints = 0; }
   }
   room.status = 'reveal';
   room.revealEndsAt = now + REVEAL_SECONDS * 1000;
@@ -280,6 +312,7 @@ function revealQuestion(room) {
 
 function advance(room) {
   clearTimer(room);
+  clearGrace(room);
   if (room.qIndex + 1 >= room.bank.questions.length) { room.status = 'done'; broadcast(room); return; }
   room.qIndex += 1;
   startQuestion(room);
@@ -398,7 +431,10 @@ const server = http.createServer(async (req, res) => {
       if (action === 'stream') {
         const pid = url.searchParams.get('pid');
         const player = room.players.find((x) => x.id === pid);
-        if (player) player.connected = true;
+        if (player) {
+          player.connected = true;
+          if (room.status === 'question' && room.graceTimer) { clearGrace(room); room.revealPending = false; }
+        }
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         res.write(': ok\n\n');
         res.write('data: ' + JSON.stringify(publicState(room, pid)) + '\n\n');
@@ -412,6 +448,7 @@ const server = http.createServer(async (req, res) => {
           if (set) set.delete(client);
           const pl = room.players.find((x) => x.id === pid);
           if (pl) { pl.connected = false; broadcast(room); }
+          if (room.status === 'question' && allActiveAnswered(room)) scheduleGrace(room);
         });
         broadcast(room);
         return;
@@ -422,6 +459,7 @@ const server = http.createServer(async (req, res) => {
         const body = JSON.parse(raw.toString('utf8') || '{}');
         if (body.pid !== room.hostId) return sendJSON(res, 403, { error: 'not_host', message: 'صاحب الغرفة فقط يبدأ المباراة.' });
         if (room.status === 'question' || room.status === 'reveal') return sendJSON(res, 400, { error: 'in_progress' });
+        clearGrace(room);
         room.players.forEach((pl) => { pl.score = 0; pl.answers = {}; pl.lastPoints = 0; });
         room.qIndex = 0;
         startQuestion(room);
@@ -438,10 +476,8 @@ const server = http.createServer(async (req, res) => {
         const q = room.bank.questions[room.qIndex];
         const choice = Number(body.choice);
         player.answers[room.qIndex] = { choice, correct: choice === q.correctIndex, at: Date.now(), points: 0 };
-        const active = room.players.filter((pl) => pl.connected);
-        const allAnswered = active.length > 0 && active.every((pl) => pl.answers[room.qIndex]);
         broadcast(room);
-        if (allAnswered) setTimeout(() => revealQuestion(room), 700);
+        if (allActiveAnswered(room)) maybeReveal(room);
         return sendJSON(res, 200, { ok: true });
       }
 
@@ -461,6 +497,7 @@ const server = http.createServer(async (req, res) => {
         const body = JSON.parse(raw.toString('utf8') || '{}');
         if (body.pid !== room.hostId) return sendJSON(res, 403, { error: 'not_host' });
         clearTimer(room);
+        clearGrace(room);
         room.status = 'lobby'; room.qIndex = 0;
         room.players.forEach((pl) => { pl.score = 0; pl.answers = {}; pl.lastPoints = 0; });
         broadcast(room);
