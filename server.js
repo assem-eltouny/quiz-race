@@ -14,6 +14,12 @@ const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 200000);
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function deent(v) {
+  return String(v == null ? '' : v)
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
 const rid = (p) => p + '_' + crypto.randomBytes(8).toString('hex');
 
 function sendJSON(res, code, obj) {
@@ -163,13 +169,13 @@ async function runAnalysis(jobId, buffer, fileName, count) {
       if (options.length < 4 || !Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex > 3) return null;
       if (!String(q.stem || '').trim()) return null;
       return {
-        id: rid('q'), stem: String(q.stem).trim(), options: options.slice(0, 4), correctIndex: q.correctIndex,
-        explanation: String(q.explanation || '').trim(), page: Number.isFinite(q.page) ? q.page : null,
-        topic: String(q.topic || '').trim()
+        id: rid('q'), stem: deent(q.stem).trim(), options: options.map(deent), correctIndex: q.correctIndex,
+        explanation: deent(q.explanation).trim(), page: Number.isFinite(q.page) ? q.page : null,
+        topic: deent(q.topic).trim()
       };
     }).filter(Boolean);
     if (qs.length < 4) throw new Error('few_questions');
-    setJob(jobId, { status: 'done', progress: 100, result: { title: String(out.title || fileName.replace(/\.pdf$/i, '')), questions: qs, createdAt: Date.now() }, message: `تم توليد ${qs.length} سؤالًا.` });
+    setJob(jobId, { status: 'done', progress: 100, result: { title: deent(out.title || fileName.replace(/\.pdf$/i, '')), questions: qs, createdAt: Date.now() }, message: `تم توليد ${qs.length} سؤالًا.` });
   } catch (err) {
     const m = String(err.message || err);
     let msg = 'تعذر التحليل: ' + m.slice(0, 140);
@@ -215,7 +221,7 @@ function publicState(room, pid) {
     hostId: room.hostId,
     results: room.status === 'done' ? room.players.map((p) => ({ id: p.id, name: p.name, score: p.score })).sort((a, b) => b.score - a.score) : null,
     review: room.status === 'done' ? room.bank.questions.map((qq, i) => ({
-      stem: qq.stem, correctIndex: qq.correctIndex, explanation: qq.explanation, page: qq.page,
+      stem: qq.stem, options: qq.options, correctIndex: qq.correctIndex, explanation: qq.explanation, page: qq.page,
       players: room.players.map((p) => ({ name: p.name, choice: p.answers[i] ? p.answers[i].choice : null, correct: !!(p.answers[i] && p.answers[i].correct), points: p.answers[i] ? p.answers[i].points : 0 }))
     })) : null
   };
