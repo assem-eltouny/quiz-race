@@ -360,6 +360,20 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
+    if (p === '/api/ice') {
+      // STUN always; TURN comes from env so a working relay can be plugged in without a code change.
+      const urls = String(process.env.TURN_URLS || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const user = String(process.env.TURN_USERNAME || '').trim();
+      const pass = String(process.env.TURN_CREDENTIAL || '').trim();
+      const iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+      if (urls.length && user && pass) iceServers.push({ urls, username: user, credential: pass });
+      iceServers.push(
+        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+      );
+      return sendJSON(res, 200, { iceServers });
+    }
+
     if (p === '/api/health') return sendJSON(res, 200, { ok: true, key: !!API_KEY, rooms: rooms.size, uptime: Math.round(process.uptime()) });
 
     if (p === '/api/analyze' && req.method === 'POST') {

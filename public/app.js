@@ -8,7 +8,7 @@ const COLORS = ['#22d3ee', '#6366f1', '#ec4899', '#f59e0b', '#22c55e', '#a855f7'
 const colorFor = (name) => COLORS[Math.abs([...(name || 'x')].reduce((a, c) => a + c.charCodeAt(0), 0)) % COLORS.length];
 const initials = (name) => (name || '؟').trim().slice(0, 2);
 
-const app = { view: 'home', room: null, banks: [], files: [], generating: false, examName: '', sessionBankId: null, countMode: 'auto', countValue: null, tick: null, offset: 0, es: null };
+const app = { ice: null, view: 'home', room: null, banks: [], files: [], generating: false, examName: '', sessionBankId: null, countMode: 'auto', countValue: null, tick: null, offset: 0, es: null };
 
 function toast(msg, ms = 2600) {
   const el = $('#toast');
@@ -540,9 +540,16 @@ function openStream() {
 const ICE_SERVERS = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
   { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
   { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
 ];
+/* the server can add a real TURN relay (env TURN_URLS/TURN_USERNAME/TURN_CREDENTIAL) */
+async function loadIce() {
+  try {
+    const j = await api('/api/ice');
+    if (j && Array.isArray(j.iceServers) && j.iceServers.length) { app.ice = j.iceServers; return; }
+  } catch (e) {}
+  app.ice = ICE_SERVERS;
+}
 
 const voice = { pc: null, local: null, remote: null, on: false, muted: true, pending: [], analyser: null, meter: 0, ctx: null, restarts: 0, discTimer: null, makingOffer: false, ignoreOffer: false };
 
@@ -646,7 +653,7 @@ function sendSig(kind, data) {
 
 function buildPC() {
   if (voice.pc) return voice.pc;
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceCandidatePoolSize: 2 });
+  const pc = new RTCPeerConnection({ iceServers: app.ice || ICE_SERVERS, iceCandidatePoolSize: 2 });
   voice.pc = pc;
   pc.onicecandidate = (e) => { if (e.candidate) sendSig('ice', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate); };
   pc.ontrack = (e) => { voice.remote = e.streams[0] || new MediaStream([e.track]); attachRemote(voice.remote); };
@@ -934,6 +941,7 @@ document.addEventListener('contextmenu', (e) => { if (e.target && e.target.close
 
 (async function init() {
   app.banks = loadBanks();
+  loadIce();
   const params = new URLSearchParams(location.search);
   const roomParam = (params.get('room') || '').toUpperCase();
   const s = getSession();
