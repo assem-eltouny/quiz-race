@@ -126,3 +126,6 @@ main{padding-bottom:calc(132px + env(safe-area-inset-bottom))}
 
 .view{padding-bottom:104px}
 .vfab .vlabel{inset-inline-end:auto;left:0;bottom:76px;transform:none}
+
+#qcard{padding-bottom:88px}
+.vfab{width:58px;height:58px}

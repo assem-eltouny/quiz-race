@@ -412,7 +412,7 @@ VIEWS.game = () => {
       <div class="tiny" style="color:${p.answered ? 'var(--ok)' : 'var(--warn)'}">${p.answered ? 'جاوب ✓' : (p.connected ? 'بيفكر…' : 'غير متصل')}</div>
     </div>`;
   return `
-  <div class="card">
+  <div class="card" id="qcard">
     <div class="qhead">
       <span class="qnum">سؤال ${nf(r.qIndex + 1)} من ${nf(r.total)}</span>
       ${q.topic ? `<span class="pill">${T(q.topic)}</span>` : ''}
